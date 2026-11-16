@@ -1,0 +1,11 @@
+[Unit]
+Description=Collect resource usage errors for 30-second aggregation
+
+[Timer]
+OnBootSec=30
+OnUnitActiveSec=5
+AccuracySec=1
+Unit=holmes-gateway-collect.service
+
+[Install]
+WantedBy=timers.target

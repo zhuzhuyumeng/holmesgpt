@@ -1,0 +1,48 @@
+{
+  "host": "39.96.30.100",
+  "source": "https://github.com/zhuzhuyumeng/holmesgpt",
+  "revision": "586045cae6676adcc6e54484593cb42e33fd73fd",
+  "deployed_at": "2026-11-05T12:29:13+08:00",
+  "source_path": "/opt/holmesgpt",
+  "runtime_path": "/opt/holmesgpt-venv",
+  "monitor_path": "/opt/holmes-gateway-monitor",
+  "secrets_path": "/etc/holmes-gateway-monitor/monitor.env",
+  "state_path": "/var/lib/holmes-gateway-monitor",
+  "monitored_unit": "ai-gateway.service",
+  "error_sources": [
+    "资源用量日志 → 错误日志",
+    "public.logs WHERE type=5, through holmes_monitor.usage_errors"
+  ],
+  "collector_timer": "holmes-gateway-collect.timer",
+  "notification_timer": "holmes-gateway-notify.timer",
+  "collect_interval_seconds": 5,
+  "notification_interval_seconds": 5,
+  "max_analysis_batches_per_day_utc": 24,
+  "pending_configuration": [],
+  "gateway_error_policy": "Errors are grouped for 30 seconds from the first occurrence only when every business field except occurrence time and request IDs is identical. Groups are sealed after a complete collection pass; every log ID is counted once.",
+  "analysis_enabled": false,
+  "intbook_balance_enabled": false,
+  "verification": {
+    "unit_tests": 25,
+    "feishu_test_message": "delivered",
+    "real_gateway_alerts": "delivered",
+    "ai_analysis": "disabled",
+    "intbook_balance": "disabled by user",
+    "resource_usage_source": "passed against real type=5 records; repeated polling verified; view-only database access verified",
+    "latest_verified_source_log_id": 531605,
+    "aggregation": {
+      "status": "passed",
+      "historical_errors": 1000,
+      "groups": 697,
+      "largest_group_count": 128,
+      "records_counted_once": true,
+      "restart_replay": "passed",
+      "notifications_sent_by_validation": 0
+    }
+  },
+  "monitor_source": "usage_errors",
+  "database_role": "holmes_usage_monitor",
+  "health_alerts_enabled": false,
+  "runtime_journal_alerts_enabled": false,
+  "aggregation_window_seconds": 30
+}

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>故障通知台 · HolmesGPT</title><link rel="stylesheet" href="/holmes/style.css"><script src="/holmes/app.js" defer></script></head>
+<body>
+<header class="topbar"><a class="brand" href="/holmes/"><span class="brand-mark">H</span><span>HolmesGPT <small>故障通知台</small></span></a><a href="/channels">返回资源管理 ↗</a></header>
+<main>
+  <div class="heading"><div><p class="eyebrow">AI 网关 / 故障与通知</p><h1>让需要处理的故障，抵达飞书。</h1><p class="intro">勾选需要提醒的报错。其余故障照常记录，新的故障默认不推送。</p></div><button id="refresh" class="quiet">刷新记录 <span aria-hidden="true">↻</span></button></div>
+  <div id="notice" role="status" aria-live="polite" hidden></div>
+  <section class="health" aria-label="监控状态"><span><i id="health-dot"></i><strong id="health-label">正在连接监控</strong></span><span>最近采集 <b id="collected">—</b></span><span>最近推送 <b id="delivered">—</b></span><span id="analysis-label">AI 分析状态读取中</span></section>
+  <div class="workspace">
+    <section class="faults" aria-labelledby="fault-title">
+      <div class="section-heading"><div><h2 id="fault-title">故障清单 <span id="type-count">0</span></h2><p>按错误内容归类，查看记录并选择推送范围。</p></div><span class="retention">最近 14 天记录</span></div>
+      <div class="filters"><div class="tabs" role="group" aria-label="筛选故障"><button class="active" data-filter="all">全部 <span id="all-count">0</span></button><button data-filter="selected">已勾选 <span id="selected-count">0</span></button><button data-filter="unknown">待识别 <span id="unknown-count">0</span></button></div><label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="搜索错误内容或分类" aria-label="搜索错误内容或分类"></label></div>
+      <div class="list-tools"><label><input id="select-page" type="checkbox" disabled> 勾选本页</label><span id="result-count">读取故障记录…</span><button id="clear-selection" class="text-button" disabled>取消全部勾选</button></div>
+      <div class="table-wrap"><table><thead><tr><th scope="col">飞书推送 / 故障</th><th scope="col">24 小时次数</th><th scope="col">最近发生</th><th scope="col"><span class="sr-only">查看</span></th></tr></thead><tbody id="fault-rows"></tbody></table></div>
+      <div id="empty" class="empty" hidden><span class="empty-symbol">◎</span><h3>尚无匹配的故障</h3><p>新报错会自动出现在这里，并保持未勾选。</p></div>
+      <div class="pagination"><span id="page-label">第 1 页</span><div><button id="prev" class="quiet" disabled>上一页</button><button id="next" class="quiet" disabled>下一页</button></div></div>
+    </section>
+    <aside class="settings" aria-labelledby="settings-title"><div class="settings-head"><span class="send-symbol" aria-hidden="true">↗</span><div><h2 id="settings-title">飞书推送规则</h2><p id="webhook-label">正在检查推送通道</p></div></div>
+      <div class="route"><div><span class="route-dot"></span><b id="route-count">0 类已勾选</b><small>仅这些故障可以发送</small></div><div><span class="route-dot muted"></span><b>其他故障保留记录</b><small>未勾选 · 新出现 · 待识别</small></div></div>
+      <form id="settings-form"><fieldset id="settings-fields" disabled><legend class="sr-only">推送间隔设置</legend>
+        <label class="field" for="message-interval">两次消息最短间隔<div class="input-unit"><input id="message-interval" type="number" min="5" max="86400" step="1" required value="60"><span>秒</span></div><small id="message-hint">最多每 1 分钟发送一条飞书消息。</small></label>
+        <label class="field" for="repeat-interval">同类故障重复提醒间隔<div class="input-unit"><input id="repeat-interval" type="number" min="0" max="604800" step="1" required value="600"><span>秒</span></div><small id="repeat-hint">同类故障在 10 分钟内再次发生，等待间隔结束后汇总发送。</small></label>
+        <div class="presets" aria-label="常用间隔"><button type="button" data-preset="60,600">常规提醒</button><button type="button" data-preset="300,1800">减少打扰</button><button type="button" data-preset="900,3600">低频汇总</button></div>
+      </fieldset><div class="save-area"><p id="save-summary">规则读取中</p><button id="save" class="primary" type="submit" disabled>保存推送规则</button><p class="save-note">保存后生效。勾选仅对之后新发生的故障生效，不补发未勾选期间的历史记录。</p></div></form>
+      <div class="settings-foot"><strong>新故障默认不推送</strong><p>发现未知报错后，先在列表中查看详情，再决定是否勾选。未分类的故障不会被遗漏。</p><small id="audit">尚未修改规则</small></div>
+    </aside>
+  </div><footer>HolmesGPT · 39.96.30.100 <span>记录先保留，通知由你决定。</span></footer>
+</main>
+<dialog id="detail"><div class="dialog-head"><div><p class="eyebrow">故障详情</p><h2 id="detail-title">故障记录</h2></div><button id="close-detail" class="quiet" aria-label="关闭故障详情">关闭 ×</button></div><div class="detail-policy"><label><input type="checkbox" id="detail-enabled"> 向飞书推送此类故障</label><label>此类重复提醒间隔 <input id="detail-repeat" type="number" min="0" max="604800" step="1" placeholder="跟随全局"> 秒</label><small>留空则跟随全局设置；修改后点击主页面的“保存推送规则”。</small></div><div id="incident-list"></div></dialog>
+</body></html>

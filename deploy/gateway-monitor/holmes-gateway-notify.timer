@@ -1,0 +1,11 @@
+[Unit]
+Description=Deliver completed 30-second resource usage error summaries
+
+[Timer]
+OnBootSec=60
+OnUnitInactiveSec=5
+AccuracySec=1
+Unit=holmes-gateway-notify.service
+
+[Install]
+WantedBy=timers.target
