@@ -48,6 +48,8 @@ class CheckSource(BaseModel):
     url: AnyHttpUrl
     headers_from_env: Dict[str, str] = Field(default_factory=dict)
     timeout_seconds: int = Field(default=10, ge=1, le=60)
+    error_code_map: Dict[str, str] = Field(default_factory=dict)
+    request_id_header: str = Field(default="X-Request-ID", min_length=1, max_length=128)
 
     @model_validator(mode="after")
     def validate_url(self) -> "CheckSource":
@@ -78,6 +80,7 @@ class HttpRule(BaseModel):
         default_factory=lambda: [200], min_length=1, max_length=20
     )
     expected_json: Dict[str, JsonValue] = Field(default_factory=dict)
+    detect_application_errors: bool = False
     max_latency_ms: Optional[Annotated[int, Field(gt=0)]] = None
 
 
@@ -150,3 +153,4 @@ class CheckResult:
     evidence: Optional[Dict[str, Any]] = None
     investigation: Optional[str] = None
     investigation_error: Optional[str] = None
+    error_code: Optional[str] = None

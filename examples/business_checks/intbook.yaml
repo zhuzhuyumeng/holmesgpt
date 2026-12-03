@@ -3,6 +3,35 @@ sources:
     type: http
     url: http://127.0.0.1:3000/api/status
     timeout_seconds: 3
+    request_id_header: X-Intbook-Trace-Id
+    error_code_map:
+      access_denied: permission_denied
+      permission_denied: permission_denied
+      invalid_request: invalid_request
+      invalid_request_error: invalid_request
+      bad_request_body: invalid_request
+      context_length_exceeded: context_length_exceeded
+      invalid_output_token_limit: invalid_output_token_limit
+      output_token_limit_exceeded: output_token_limit_exceeded
+      insufficient_quota: quota_exhausted
+      insufficient_user_quota: quota_exhausted
+      pre_consume_token_quota_failed: quota_reservation_failed
+      rate_limit_exceeded: rate_limited
+      model_not_found: model_unavailable
+      model_price_error: model_configuration_error
+      get_channel_failed: channel_lookup_failed
+      "channel:no_available_key": channel_unavailable
+      "channel:invalid_key": upstream_authentication_failed
+      "channel:model_mapped_error": channel_configuration_error
+      "channel:param_override_invalid": channel_configuration_error
+      "channel:header_override_invalid": channel_configuration_error
+      "channel:response_time_exceeded": upstream_timeout
+      upstream_capacity_exhausted: upstream_capacity_exhausted
+      upstream_connection_error: upstream_connection_error
+      upstream_timeout: upstream_timeout
+      request_canceled: request_canceled
+      query_data_error: database_error
+      update_data_error: database_error
   metrics:
     type: prometheus
     url: http://127.0.0.1:9090
@@ -18,6 +47,7 @@ checks:
       type: http
       source: intbook
       expected_statuses: [200]
+      detect_application_errors: true
       expected_json:
         success: true
       max_latency_ms: 1000
@@ -33,7 +63,7 @@ checks:
       threshold: 0
 
   - name: intbook-http-error-rate
-    query: Identify the affected requests and correlate the HTTP errors with service or dependency logs.
+    query: Identify the requests that received HTTP 5xx and correlate them with service or dependency logs.
     tags: [traffic]
     rule:
       type: threshold

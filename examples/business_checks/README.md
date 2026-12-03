@@ -25,3 +25,21 @@ holmes checks run --checks-file examples/business_checks/intbook.yaml --watch --
 | 让测试上游持续返回 `503` | 状态接口可继续通过，实际调用、HTTP 错误率和日志规则能反映异常 |
 | 暂停 Intbook 日志采集 | Loki 在窗口中收不到日志时标为 `no_data` |
 | 恢复测试上游和采集 | 有足量的新数据后，相关规则回到 `pass` |
+
+## 错误码和请求追踪
+
+HTTP 探测失败时，`--output json` 给出归类后的 `error_code`，并在 `evidence` 里记录 HTTP 状态、可用的原始业务错误码和请求 ID。Intbook 示例从 `X-Intbook-Trace-Id` 提取请求 ID。业务码归类可通过 HTTP 源的 `error_code_map` 配置。探测还可以开启 `detect_application_errors`，识别成功 HTTP 状态里的 JSON 失败响应。
+
+| 观测结果 | `error_code` |
+| --- | --- |
+| `401` 且业务码为空 | `authentication_required` |
+| `403` 带 `insufficient_user_quota` | `quota_exhausted` |
+| `429` 或已知 `rate_limit_exceeded` | `rate_limited` |
+| `503` 带 `model_not_found` | `model_unavailable` |
+| `503` 带 `upstream_capacity_exhausted` | `upstream_capacity_exhausted` |
+| `502` 带 `upstream_connection_error` | `upstream_connection_error` |
+| `504` 或已知 `upstream_timeout` | `upstream_timeout` |
+| 探测本身超时 | `probe_timeout` |
+| Prometheus 或 Loki 返回 `401` | `source_authentication_required` |
+
+Intbook 的 `ai_gateway_http_errors_total` 计数口径是 HTTP `5xx`。鉴权、配额和限流等 `4xx` 可通过对应 API 探测或关联请求日志定位。比对 API 响应时可将示例 HTTP 源指向 `/v1/models`，完成带测试凭证的业务检测时，通过 `headers_from_env` 加载 `Authorization` 请求头。

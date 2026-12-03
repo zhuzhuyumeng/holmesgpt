@@ -415,10 +415,11 @@ class CheckRunner:
             self._send_alerts(check, result)
 
     def _investigate_rule_failure(self, check: Check, result: CheckResult) -> None:
+        evidence = {"error_code": result.error_code, **(result.evidence or {})}
         prompt = (
             f"{check.query}\n\n"
             f"A deterministic health check reported: {result.message}\n"
-            f"Observed evidence: {json.dumps(result.evidence)}\n"
+            f"Observed evidence: {json.dumps(evidence)}\n"
             "Investigate the impact and likely cause using the configured tools. "
             "Cite the evidence and provide the next verification step."
         )
@@ -559,7 +560,7 @@ class CheckRunner:
                 "tags": check.tags,
                 "status": result.status.value,
                 "rationale": result.rationale,
-                "error": result.error,
+                "error": result.error or result.error_code,
                 "duration_seconds": result.duration,
                 "model_used": (
                     getattr(self.ai.llm, "model", None)
@@ -757,6 +758,8 @@ class CheckRunner:
 
         if result.investigation:
             fields.append({"title": "Investigation", "value": result.investigation, "short": False})
+        if result.error_code:
+            fields.append({"title": "Error code", "value": result.error_code, "short": True})
 
         # Build payload
         return {
