@@ -6,6 +6,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Lock
 from typing import Dict, List, Optional
 
 import requests  # type:ignore
@@ -13,12 +14,14 @@ import yaml
 from jinja2 import Template
 from rich.console import Console
 
+from holmes.checks.detection import evaluate_rule
 from holmes.checks.models import (
     Check,
     CheckMode,
     CheckResponse,
     CheckResult,
     ChecksConfig,
+    CheckSource,
     CheckStatus,
     DestinationConfig,
 )
@@ -27,6 +30,7 @@ from holmes.core.issue import Issue, IssueStatus
 from holmes.core.llm import _is_gemini_route
 from holmes.core.llm_usage import RequestStats, attach_request_usage, failure_usage
 from holmes.core.tool_calling_llm import LLMResult, ToolCallingLLM
+from holmes.core.tools import ToolsetTag
 from holmes.core.usage_recorder import (
     UsageRecorderState,
     record_error,
@@ -63,6 +67,7 @@ CHECK_PROMPT_TEMPLATE_PATH = Path(__file__).parent / "check_system_prompt.jinja2
 CHECK_STATUS_COLOR = {
     CheckStatus.PASS: "green",
     CheckStatus.FAIL: "red",
+    CheckStatus.NO_DATA: "yellow",
     CheckStatus.ERROR: "yellow",
 }
 
@@ -276,22 +281,26 @@ def execute_check(
 
 
 class CheckRunner:
-    """Runs health checks using Holmes ask functionality."""
+    """Runs health checks and investigates rule breaches when configured."""
 
     def __init__(
         self,
         config: Config,
         console: Console,
-        ai: ToolCallingLLM,
+        ai: Optional[ToolCallingLLM] = None,
         verbose: bool = False,
         parallel: bool = False,
         destinations_config: Optional[Dict[str, DestinationConfig]] = None,
+        sources: Optional[Dict[str, CheckSource]] = None,
     ):
         self.config = config
         self.console = console
         self.verbose = verbose
         self.parallel = parallel
-        self.ai: ToolCallingLLM = ai
+        self.ai = ai
+        self._ai_lock = Lock()
+        self._sources = sources or {}
+        self._active_rule_failures: set[str] = set()
         self._destinations_config: Dict[str, DestinationConfig] = {}
         if destinations_config:
             errors = self.validate_destinations(destinations_config)
@@ -362,14 +371,65 @@ class CheckRunner:
 
         return errors
 
+    def _get_ai(self) -> ToolCallingLLM:
+        with self._ai_lock:
+            if self.ai is None:
+                self.ai = self.config.create_toolcalling_llm(
+                    toolset_tag_filter=[ToolsetTag.CORE, ToolsetTag.CLI],
+                    enable_all_toolsets_possible=True,
+                )
+            return self.ai
+
     def run_single_check(self, check: Check) -> CheckResult:
         """Run a single check."""
+        if check.rule is not None:
+            return evaluate_rule(check, check.rule, self._sources[check.rule.source])
+
+        try:
+            ai = self._get_ai()
+        except Exception as error:
+            return CheckResult(
+                check_name=check.name,
+                status=CheckStatus.ERROR,
+                message=f"Could not initialize Holmes: {error}",
+                query=check.query,
+                error=str(error),
+            )
         return execute_check(
             check=check,
-            ai=self.ai,
+            ai=ai,
             verbose=self.verbose,
             console=self.console,
         )
+
+    def _handle_result(self, check: Check, result: CheckResult) -> None:
+        if check.rule is not None and result.status == CheckStatus.PASS:
+            self._active_rule_failures.discard(check.name)
+        if result.status != CheckStatus.FAIL:
+            return
+        if check.rule is not None and check.investigate_on_failure and check.name not in self._active_rule_failures:
+            self._active_rule_failures.add(check.name)
+            self._investigate_rule_failure(check, result)
+
+        if check.mode == CheckMode.ALERT and check.destinations:
+            self._send_alerts(check, result)
+
+    def _investigate_rule_failure(self, check: Check, result: CheckResult) -> None:
+        prompt = (
+            f"{check.query}\n\n"
+            f"A deterministic health check reported: {result.message}\n"
+            f"Observed evidence: {json.dumps(result.evidence)}\n"
+            "Investigate the impact and likely cause using the configured tools. "
+            "Cite the evidence and provide the next verification step."
+        )
+        try:
+            response = _execute_ai_check(
+                check.model_copy(update={"query": prompt}),
+                ai=self._get_ai(),
+            )
+            result.investigation = CheckResponse.model_validate_json(response.result or "{}").rationale
+        except Exception as error:
+            result.investigation_error = str(error)
 
     def _filter_checks(
         self,
@@ -451,15 +511,8 @@ class CheckRunner:
                     check = future_to_check[future]
                     try:
                         result = future.result()
+                        self._handle_result(check, result)
                         results.append(result)
-
-                        # Send alerts if needed
-                        if (
-                            result.status == CheckStatus.FAIL
-                            and check.mode == CheckMode.ALERT
-                            and check.destinations
-                        ):
-                            self._send_alerts(check, result)
 
                     except Exception as e:
                         self.console.print(
@@ -480,15 +533,8 @@ class CheckRunner:
             results = []
             for check in filtered_checks:
                 result = self.run_single_check(check)
+                self._handle_result(check, result)
                 results.append(result)
-
-                # Send alerts if needed
-                if (
-                    result.status == CheckStatus.FAIL
-                    and check.mode == CheckMode.ALERT
-                    and check.destinations
-                ):
-                    self._send_alerts(check, result)
 
         return results
 
@@ -515,14 +561,24 @@ class CheckRunner:
                 "rationale": result.rationale,
                 "error": result.error,
                 "duration_seconds": result.duration,
-                "model_used": getattr(self.ai.llm, "model", None),
+                "model_used": (
+                    getattr(self.ai.llm, "model", None)
+                    if self.ai is not None and (check.rule is None or result.investigation is not None)
+                    else None
+                ),
+                **({"evidence": result.evidence} if result.evidence is not None else {}),
+                **({"investigation": result.investigation} if result.investigation is not None else {}),
+                **(
+                    {"investigation_error": result.investigation_error}
+                    if result.investigation_error is not None else {}
+                ),
             },
             source_instance_id="holmes-check",
         )
 
         # Create a mock LLM result
         llm_result = LLMResult(
-            result=result.message,
+            result="\n\n".join(filter(None, (result.message, result.investigation))),
             tool_calls=[],
         )
 
@@ -699,6 +755,9 @@ class CheckRunner:
                 }
             )
 
+        if result.investigation:
+            fields.append({"title": "Investigation", "value": result.investigation, "short": False})
+
         # Build payload
         return {
             "text": f"Holmes Health Check: {check.name}",
@@ -738,4 +797,5 @@ def load_checks_config(file_path: Path) -> ChecksConfig:
         defaults=defaults,
         destinations=data.get("destinations", {}),
         checks=checks,
+        sources=data.get("sources", {}),
     )

@@ -6,6 +6,7 @@ from typing import List, Optional
 import typer
 from rich.console import Console
 from rich.table import Table
+from rich.text import Text
 
 from holmes.checks import (
     Check,
@@ -24,7 +25,6 @@ from holmes.common.cli_commons import (
     opt_verbose,
 )
 from holmes.config import Config
-from holmes.core.tools import ToolsetTag
 from holmes.utils.console.logging import init_logging
 
 checks_app = typer.Typer(help="Health checks commands")
@@ -32,6 +32,7 @@ checks_app = typer.Typer(help="Health checks commands")
 CHECK_STATUS_COLORS = {
     CheckStatus.PASS: "green",
     CheckStatus.FAIL: "red",
+    CheckStatus.NO_DATA: "yellow",
     CheckStatus.ERROR: "yellow",
 }
 
@@ -111,6 +112,7 @@ def check(
     interval: int = typer.Option(
         60,
         "--interval",
+        min=1,
         help="Interval in seconds for watch mode",
     ),
     parallel: bool = typer.Option(
@@ -248,18 +250,13 @@ def run_check_command(
 ):
     """Main entry point for check command."""
 
-    # Create runner
-    llm = config.create_toolcalling_llm(
-        toolset_tag_filter=[ToolsetTag.CORE, ToolsetTag.CLI],
-        enable_all_toolsets_possible=True,
-    )
     runner = CheckRunner(
         config,
         console,
-        llm,
-        verbose,
-        parallel,
+        verbose=verbose,
+        parallel=parallel,
         destinations_config=checks_config.destinations,
+        sources=checks_config.sources,
     )
 
     # Run checks (with watch support)
@@ -306,9 +303,15 @@ def display_results_table(
                     "message": result.message,
                     "duration": result.duration,
                     "error": result.error,
+                    **({"evidence": result.evidence} if result.evidence is not None else {}),
+                    **({"investigation": result.investigation} if result.investigation is not None else {}),
+                    **(
+                        {"investigation_error": result.investigation_error}
+                        if result.investigation_error is not None else {}
+                    ),
                 }
             )
-        console.print(json.dumps(output, indent=2))
+        console.print(json.dumps(output, indent=2), markup=False, soft_wrap=True)
     else:
         table = Table(title="Check Results")
         table.add_column("Check Name", style="cyan")
@@ -318,10 +321,15 @@ def display_results_table(
 
         for result in results:
             status_color = CHECK_STATUS_COLORS[result.status]
+            message = Text(result.message, style=status_color)
+            if result.investigation:
+                message.append(f"\n{result.investigation}", style="default")
+            if result.investigation_error:
+                message.append(f"\nInvestigation failed: {result.investigation_error}", style="yellow")
             table.add_row(
                 result.check_name,
                 f"[{status_color}]{result.status.value.upper()}[/{status_color}]",
-                f"[{status_color}]{result.message}[/{status_color}]",
+                message,
                 f"{result.duration:.2f}s",
             )
         console.print(table)
