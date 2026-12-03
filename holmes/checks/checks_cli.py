@@ -303,6 +303,7 @@ def display_results_table(
                     "message": result.message,
                     "duration": result.duration,
                     "error": result.error,
+                    **({"error_code": result.error_code} if result.error_code is not None else {}),
                     **({"evidence": result.evidence} if result.evidence is not None else {}),
                     **({"investigation": result.investigation} if result.investigation is not None else {}),
                     **(
@@ -322,6 +323,8 @@ def display_results_table(
         for result in results:
             status_color = CHECK_STATUS_COLORS[result.status]
             message = Text(result.message, style=status_color)
+            if result.error_code:
+                message.append(f"\n{result.error_code}", style="dim")
             if result.investigation:
                 message.append(f"\n{result.investigation}", style="default")
             if result.investigation_error:
