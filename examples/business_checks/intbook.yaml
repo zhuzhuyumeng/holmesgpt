@@ -1,0 +1,80 @@
+sources:
+  intbook:
+    type: http
+    url: http://127.0.0.1:3000/api/status
+    timeout_seconds: 3
+  metrics:
+    type: prometheus
+    url: http://127.0.0.1:9090
+  logs:
+    type: loki
+    url: http://127.0.0.1:3100
+
+checks:
+  - name: intbook-status
+    query: Inspect the Intbook process and dependency status to explain the failed status probe.
+    tags: [availability]
+    rule:
+      type: http
+      source: intbook
+      expected_statuses: [200]
+      expected_json:
+        success: true
+      max_latency_ms: 1000
+
+  - name: intbook-metrics-scrape
+    query: Inspect whether Prometheus can scrape the Intbook metrics endpoint.
+    tags: [telemetry]
+    rule:
+      type: threshold
+      source: metrics
+      expression: min(up{job="intbook"})
+      operator: eq
+      threshold: 0
+
+  - name: intbook-http-error-rate
+    query: Identify the affected requests and correlate the HTTP errors with service or dependency logs.
+    tags: [traffic]
+    rule:
+      type: threshold
+      source: metrics
+      required_query: sum(increase(ai_gateway_http_requests_total{job="intbook"}[5m])) >= bool 20
+      expression: >-
+        sum(increase(ai_gateway_http_errors_total{job="intbook"}[5m])) /
+        sum(increase(ai_gateway_http_requests_total{job="intbook"}[5m]))
+      operator: gt
+      threshold: 0.05
+
+  - name: intbook-http-latency
+    query: Compare the Intbook HTTP latency with recent requests and dependency timings.
+    tags: [traffic]
+    rule:
+      type: threshold
+      source: metrics
+      required_query: sum(increase(ai_gateway_http_requests_total{job="intbook"}[5m])) >= bool 20
+      expression: max(ai_gateway_http_latency_p95_ms{job="intbook"})
+      operator: gt
+      threshold: 1500
+
+  - name: intbook-dependencies
+    query: Identify which Intbook database or Redis dependency is unhealthy and explain the affected operations.
+    tags: [dependency]
+    rule:
+      type: threshold
+      source: metrics
+      required_query: min(up{job="intbook"})
+      expression: min(ai_gateway_dependency_healthy{job="intbook"})
+      operator: eq
+      threshold: 0
+
+  - name: intbook-request-errors-in-logs
+    query: Find representative Intbook request errors and correlate them with their request IDs.
+    tags: [logs]
+    rule:
+      type: threshold
+      source: logs
+      required_query: sum(count_over_time({service="intbook"}[5m]))
+      expression: >-
+        sum(count_over_time({service="intbook"} |~ "(?i)(error|failed|timeout)" [5m])) or vector(0)
+      operator: gte
+      threshold: 5
