@@ -305,6 +305,7 @@ def display_results_table(
                     "error": result.error,
                     **({"error_code": result.error_code} if result.error_code is not None else {}),
                     **({"evidence": result.evidence} if result.evidence is not None else {}),
+                    **({"analysis": result.analysis.model_dump()} if result.analysis is not None else {}),
                     **({"investigation": result.investigation} if result.investigation is not None else {}),
                     **(
                         {"investigation_error": result.investigation_error}
@@ -325,6 +326,8 @@ def display_results_table(
             message = Text(result.message, style=status_color)
             if result.error_code:
                 message.append(f"\n{result.error_code}", style="dim")
+            if result.analysis is not None:
+                message.append(f"\n{result.analysis.as_text()}", style="default")
             if result.investigation:
                 message.append(f"\n{result.investigation}", style="default")
             if result.investigation_error:
