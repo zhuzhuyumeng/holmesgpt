@@ -51,6 +51,45 @@ checks:
       expected_json:
         success: true
       max_latency_ms: 1000
+    runbooks: &intbook-http-runbooks
+      - error_codes: [authentication_required, permission_denied]
+        confidence: confirmed
+        summary: 请求在鉴权或权限检查阶段被拒绝。
+        next_steps:
+          - 检查 Agent 探针的测试凭证、有效期和目标接口权限，再用同一探针复验。
+      - error_codes: [quota_exhausted]
+        confidence: confirmed
+        summary: Intbook 报告调用额度不足。
+        next_steps:
+          - 按请求 ID 核对测试账号、令牌和订阅余额。额度恢复后重跑业务探针。
+      - error_codes: [rate_limited]
+        confidence: confirmed
+        summary: 请求命中了限流条件。
+        next_steps:
+          - 核对测试令牌、模型和渠道的请求速率与队列拒绝计数，定位实际限流层。
+      - error_codes: [model_unavailable, channel_unavailable, channel_configuration_error]
+        confidence: confirmed
+        summary: Intbook 报告模型路由或可用渠道异常。
+        next_steps:
+          - 用请求 ID 核对请求模型、分组、模型映射和候选渠道状态，再验证同一模型请求。
+      - error_codes: [upstream_capacity_exhausted]
+        confidence: confirmed
+        summary: Intbook 报告上游容量耗尽。
+        next_steps:
+          - 用请求 ID 查出受影响渠道，核对上游限额和候选渠道。一并校验入口健康与业务响应。
+      - error_codes: [upstream_timeout, upstream_connection_error, upstream_authentication_failed]
+        confidence: confirmed
+        summary: Intbook 报告上游连接、超时或渠道鉴权异常。
+        next_steps:
+          - 用请求 ID 对齐渠道错误与上游耗时，确认失败发生在上游的哪个阶段。
+      - error_codes: [connection_error, probe_timeout, tls_error, response_interrupted]
+        related_statuses:
+          intbook-metrics-scrape: fail
+        confidence: suspected
+        summary: HTTP 探测和指标抓取同时失败，优先排查服务可达性。
+        next_steps:
+          - 从 Agent 的运行网络核对目标地址、端口、TLS 和 HTTP 响应。
+          - 对比服务侧日志与探针时间，确认是入口故障还是后端停止响应。
 
   - name: intbook-metrics-scrape
     query: Inspect whether Prometheus can scrape the Intbook metrics endpoint.
@@ -61,6 +100,19 @@ checks:
       expression: min(up{job="intbook"})
       operator: eq
       threshold: 0
+    runbooks:
+      - related_statuses:
+          intbook-status: pass
+        confidence: confirmed
+        summary: Intbook 状态接口通过，但 Prometheus 的抓取失败。
+        next_steps:
+          - 查 Prometheus 目标页的抓取错误，核对 /metrics 地址、访问范围和凭证。
+      - status: error
+        error_codes: [source_authentication_required, source_permission_denied, source_header_unconfigured]
+        confidence: confirmed
+        summary: Agent 查询 Prometheus 时遇到了鉴权或请求头问题。
+        next_steps:
+          - 核对 Agent 到 Prometheus 的查询凭证和接口权限，再复查抓取状态。
 
   - name: intbook-http-error-rate
     query: Identify the requests that received HTTP 5xx and correlate them with service or dependency logs.
@@ -74,6 +126,28 @@ checks:
         sum(increase(ai_gateway_http_requests_total{job="intbook"}[5m]))
       operator: gt
       threshold: 0.05
+    runbooks:
+      - related_statuses:
+          intbook-dependencies: fail
+        confidence: suspected
+        summary: HTTP 5xx 升高与依赖健康检查失败出现在同一轮，先核实依赖是否影响了请求。
+        next_steps:
+          - 按 component 查看依赖健康指标，找出失败的主库、日志库或 Redis。
+          - 对齐依赖故障时间和 5xx 请求的追踪 ID，确认影响范围。
+      - related_statuses:
+          intbook-status: pass
+          intbook-dependencies: pass
+          intbook-request-errors-in-logs: fail
+        confidence: suspected
+        summary: 状态接口和依赖探测正常，业务出现 5xx 且有错误日志，优先排查失败请求的业务路径。
+        next_steps:
+          - 从当前窗口选取失败请求的追踪 ID，关联模型、渠道和原始错误码。
+          - 对比成功与失败请求，核对是局部渠道、上游容量还是处理逻辑异常。
+      - confidence: insufficient_evidence
+        summary: HTTP 5xx 已越过阈值，本轮证据还不足以定位具体依赖或渠道。
+        next_steps:
+          - 以这次异常的五分钟窗口为范围，补查失败请求日志和依赖健康指标。
+          - 用业务探针复验，并在后续有足量请求的窗口确认 5xx 回落。
 
   - name: intbook-http-latency
     query: Compare the Intbook HTTP latency with recent requests and dependency timings.
@@ -85,6 +159,17 @@ checks:
       expression: max(ai_gateway_http_latency_p95_ms{job="intbook"})
       operator: gt
       threshold: 1500
+    runbooks:
+      - related_statuses:
+          intbook-dependencies: fail
+        confidence: suspected
+        summary: HTTP P95 变慢，同时有依赖探测失败，先核查依赖耗时及错误。
+        next_steps:
+          - 按 component 对齐依赖耗时、慢请求和故障时间。
+      - confidence: insufficient_evidence
+        summary: HTTP P95 已升高，当前是 Intbook 进程整体延迟。
+        next_steps:
+          - 取慢请求的追踪 ID，比较排队时间、上游耗时和首 token 时间。
 
   - name: intbook-dependencies
     query: Identify which Intbook database or Redis dependency is unhealthy and explain the affected operations.
@@ -96,6 +181,12 @@ checks:
       expression: min(ai_gateway_dependency_healthy{job="intbook"})
       operator: eq
       threshold: 0
+    runbooks:
+      - confidence: confirmed
+        summary: 抓取有效，Intbook 报告至少一个依赖健康检查失败。
+        next_steps:
+          - 按 component 查询健康指标，找出主库、日志库或 Redis 中实际失败的服务。
+          - 将依赖故障与业务错误的时间窗对齐，核实对请求的影响。
 
   - name: intbook-request-errors-in-logs
     query: Find representative Intbook request errors and correlate them with their request IDs.
@@ -108,3 +199,14 @@ checks:
         sum(count_over_time({service="intbook"} |~ "(?i)(error|failed|timeout)" [5m])) or vector(0)
       operator: gte
       threshold: 5
+    runbooks:
+      - related_statuses:
+          intbook-http-error-rate: fail
+        confidence: suspected
+        summary: 错误日志增多与 5xx 同时出现，可从失败请求着手验证关联。
+        next_steps:
+          - 按追踪 ID 汇总同一次请求的错误，核对具体路由或依赖。
+      - confidence: insufficient_evidence
+        summary: 日志错误关键词已越过阈值，业务影响需要用对应的请求结果核实。
+        next_steps:
+          - 查看代表性日志和对应请求的响应状态，确认是否有用户请求失败。

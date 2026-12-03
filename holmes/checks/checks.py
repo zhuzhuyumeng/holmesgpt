@@ -14,6 +14,7 @@ import yaml
 from jinja2 import Template
 from rich.console import Console
 
+from holmes.checks.analysis import analyze_check
 from holmes.checks.detection import evaluate_rule
 from holmes.checks.models import (
     Check,
@@ -407,7 +408,12 @@ class CheckRunner:
             self._active_rule_failures.discard(check.name)
         if result.status != CheckStatus.FAIL:
             return
-        if check.rule is not None and check.investigate_on_failure and check.name not in self._active_rule_failures:
+        if (
+            check.rule is not None
+            and check.investigate_on_failure
+            and check.name not in self._active_rule_failures
+            and (result.analysis is None or result.analysis.confidence != "confirmed")
+        ):
             self._active_rule_failures.add(check.name)
             self._investigate_rule_failure(check, result)
 
@@ -416,11 +422,13 @@ class CheckRunner:
 
     def _investigate_rule_failure(self, check: Check, result: CheckResult) -> None:
         evidence = {"error_code": result.error_code, **(result.evidence or {})}
+        if result.analysis is not None:
+            evidence["runbook_analysis"] = result.analysis.model_dump()
         prompt = (
             f"{check.query}\n\n"
             f"A deterministic health check reported: {result.message}\n"
             f"Observed evidence: {json.dumps(evidence)}\n"
-            "Investigate the impact and likely cause using the configured tools. "
+            "Investigate the impact and likely cause using read-only operations in the configured tools. "
             "Cite the evidence and provide the next verification step."
         )
         try:
@@ -499,9 +507,9 @@ class CheckRunner:
             f"[bold]Running {len(filtered_checks)} checks{' in parallel' if self.parallel else ''}...[/bold]"
         )
 
+        evaluated: list[tuple[Check, CheckResult]] = []
         if self.parallel:
             # Run checks in parallel using threads
-            results = []
             with ThreadPoolExecutor(max_workers=10) as executor:
                 future_to_check = {
                     executor.submit(self.run_single_check, check): check
@@ -512,32 +520,36 @@ class CheckRunner:
                     check = future_to_check[future]
                     try:
                         result = future.result()
-                        self._handle_result(check, result)
-                        results.append(result)
+                        if not check.runbooks:
+                            self._handle_result(check, result)
 
                     except Exception as e:
                         self.console.print(
                             f"[red]Error running check {check.name}: {e}[/red]"
                         )
-                        results.append(
-                            CheckResult(
-                                check_name=check.name,
-                                status=CheckStatus.ERROR,
-                                message=f"Check errored: {str(e)}",
-                                query=check.query,
-                                duration=0,
-                                error=str(e),
-                            )
+                        result = CheckResult(
+                            check_name=check.name,
+                            status=CheckStatus.ERROR,
+                            message=f"Check errored: {str(e)}",
+                            query=check.query,
+                            error=str(e),
                         )
+                    evaluated.append((check, result))
         else:
             # Run checks sequentially
-            results = []
             for check in filtered_checks:
                 result = self.run_single_check(check)
-                self._handle_result(check, result)
-                results.append(result)
+                if not check.runbooks:
+                    self._handle_result(check, result)
+                evaluated.append((check, result))
 
-        return results
+        observations = {check.name: result for check, result in evaluated if check.rule is not None}
+        for check, result in evaluated:
+            if check.runbooks:
+                result.analysis = analyze_check(check, result, observations)
+                self._handle_result(check, result)
+
+        return [result for _, result in evaluated]
 
     def _send_alerts(self, check: Check, result: CheckResult):
         """Send alerts to configured destinations."""
@@ -546,6 +558,7 @@ class CheckRunner:
             if result.status == CheckStatus.FAIL
             else IssueStatus.CLOSED
         )
+        analysis_text = result.analysis.as_text() if result.analysis is not None else None
         issue = Issue(
             id=f"check-{check.name}",
             name=f"Health Check: {check.name}",
@@ -559,7 +572,7 @@ class CheckRunner:
                 "result": result.message,
                 "tags": check.tags,
                 "status": result.status.value,
-                "rationale": result.rationale,
+                "rationale": "\n\n".join(filter(None, (result.rationale, analysis_text, result.investigation))) or None,
                 "error": result.error or result.error_code,
                 "duration_seconds": result.duration,
                 "model_used": (
@@ -579,7 +592,7 @@ class CheckRunner:
 
         # Create a mock LLM result
         llm_result = LLMResult(
-            result="\n\n".join(filter(None, (result.message, result.investigation))),
+            result="\n\n".join(filter(None, (result.message, analysis_text, result.investigation))),
             tool_calls=[],
         )
 
@@ -760,6 +773,8 @@ class CheckRunner:
             fields.append({"title": "Investigation", "value": result.investigation, "short": False})
         if result.error_code:
             fields.append({"title": "Error code", "value": result.error_code, "short": True})
+        if result.analysis is not None:
+            fields.append({"title": "Runbook", "value": result.analysis.as_text(), "short": False})
 
         # Build payload
         return {

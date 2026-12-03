@@ -235,9 +235,11 @@ def _check_http(
     start = time.monotonic()
     body = None
     try:
-        with requests.get(
+        with requests.request(
+            rule.method,
             str(source.url),
             headers=headers,
+            json=rule.request_json,
             timeout=source.timeout_seconds,
             allow_redirects=False,
             stream=True,
@@ -304,7 +306,7 @@ def evaluate_rule(check: Check, rule: CheckRule, source: CheckSource) -> CheckRe
     evidence: dict[str, Any] = {
         "source_type": source.type,
         "evaluated_at": time.time(),
-        **rule.model_dump(exclude_none=True),
+        **rule.model_dump(exclude_none=True, exclude={"request_json"}),
     }
     error_message = None
     try:
