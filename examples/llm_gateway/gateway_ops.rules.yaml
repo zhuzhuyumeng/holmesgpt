@@ -1,0 +1,63 @@
+groups:
+  - name: gateway-operations
+    rules:
+      - record: gateway_agent_available
+        expr: |
+          (up{job="gateway-agents"} == bool 1)
+            * (gateway_agent_progress_age_seconds{job="gateway-agents"} < bool 120)
+            or (0 * up{job="gateway-agents"})
+
+      - alert: GatewayAgentPoolUnavailable
+        expr: sum by (pool, role) (gateway_agent_available) == 0
+        for: 30s
+        labels: {severity: critical, component: gateway-ops}
+        annotations:
+          summary: 'No {{ $labels.role }} workers are making progress in {{ $labels.pool }}'
+
+      - alert: GatewayAgentReplicaUnavailable
+        expr: |
+          (gateway_agent_available == 0)
+            and on (pool, role) (sum by (pool, role) (gateway_agent_available) > 0)
+        for: 30s
+        labels: {severity: warning, component: gateway-ops}
+        annotations:
+          summary: '{{ $labels.role }} worker {{ $labels.instance }} is unavailable'
+
+      - alert: GatewayWatchdogUnreachable
+        expr: up{job="gateway-watchdog"} == 0 or absent(up{job="gateway-watchdog"})
+        for: 30s
+        labels: {severity: critical, component: gateway-ops}
+        annotations:
+          summary: Gateway operations watchdog cannot be scraped
+
+      - alert: GatewayOpsStoreUnavailable
+        expr: gateway_ops_store_up{job="gateway-watchdog"} == 0
+        for: 30s
+        labels: {severity: critical, component: gateway-ops}
+        annotations:
+          summary: 'Gateway operations database is unreadable in {{ $labels.pool }}'
+
+      - alert: GatewayProjectBacklog
+        expr: max by (pool, project_id, stage) (gateway_ops_oldest_pending_seconds{job="gateway-watchdog"}) > 180
+        for: 30s
+        labels: {severity: warning, component: gateway-ops}
+        annotations:
+          summary: '{{ $labels.project_id }} has {{ $labels.stage }} work older than three minutes'
+
+      - alert: GatewayCanaryReconcileOverdue
+        expr: max by (pool, project_id) (gateway_ops_expired_canaries{job="gateway-watchdog"}) > 0
+        for: 30s
+        labels: {severity: warning, component: gateway-ops}
+        annotations:
+          summary: '{{ $labels.project_id }} has expired canaries awaiting reconciliation'
+
+      - alert: GatewayModelBudgetNearLimit
+        expr: |
+          max by (pool, project_id) (
+            sum without (state) (gateway_ops_daily_model_tokens{job="gateway-watchdog"})
+              / gateway_ops_daily_model_limit_tokens{job="gateway-watchdog"}
+          ) >= 0.9
+        for: 30s
+        labels: {severity: warning, component: gateway-ops}
+        annotations:
+          summary: '{{ $labels.project_id }} has used or reserved at least 90% of its daily model budget'

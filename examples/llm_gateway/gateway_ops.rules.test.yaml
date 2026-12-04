@@ -1,0 +1,112 @@
+rule_files: [gateway_ops.rules.yaml]
+evaluation_interval: 10s
+
+tests:
+  - name: A standby contains a replica failure and the pool alert resolves on recovery
+    interval: 10s
+    input_series:
+      - series: 'up{job="gateway-agents", pool="local", role="diagnosis", instance="a"}'
+        values: '1 0+0x12'
+      - series: 'gateway_agent_progress_age_seconds{job="gateway-agents", pool="local", role="diagnosis", instance="a"}'
+        values: '0 stale'
+      - series: 'up{job="gateway-agents", pool="local", role="diagnosis", instance="b"}'
+        values: '1+0x5 0+0x4 1+0x2'
+      - series: 'gateway_agent_progress_age_seconds{job="gateway-agents", pool="local", role="diagnosis", instance="b"}'
+        values: '0+0x13'
+    alert_rule_test:
+      - eval_time: 40s
+        alertname: GatewayAgentReplicaUnavailable
+        exp_alerts:
+          - exp_labels: {job: gateway-agents, pool: local, role: diagnosis, instance: a, severity: warning, component: gateway-ops}
+            exp_annotations: {summary: diagnosis worker a is unavailable}
+      - eval_time: 40s
+        alertname: GatewayAgentPoolUnavailable
+        exp_alerts: []
+      - eval_time: 90s
+        alertname: GatewayAgentPoolUnavailable
+        exp_alerts:
+          - exp_labels: {pool: local, role: diagnosis, severity: critical, component: gateway-ops}
+            exp_annotations: {summary: No diagnosis workers are making progress in local}
+      - eval_time: 90s
+        alertname: GatewayAgentReplicaUnavailable
+        exp_alerts: []
+      - eval_time: 110s
+        alertname: GatewayAgentPoolUnavailable
+        exp_alerts: []
+
+  - name: A scrapeable process can be stalled
+    interval: 10s
+    input_series:
+      - series: 'up{job="gateway-agents", pool="local", role="rollout", instance="a"}'
+        values: '1+0x6'
+      - series: 'gateway_agent_progress_age_seconds{job="gateway-agents", pool="local", role="rollout", instance="a"}'
+        values: '100+10x5 0'
+    alert_rule_test:
+      - eval_time: 50s
+        alertname: GatewayAgentPoolUnavailable
+        exp_alerts:
+          - exp_labels: {pool: local, role: rollout, severity: critical, component: gateway-ops}
+            exp_annotations: {summary: No rollout workers are making progress in local}
+      - eval_time: 1m
+        alertname: GatewayAgentPoolUnavailable
+        exp_alerts: []
+
+  - name: Queue age and model spend alert only for the affected project
+    interval: 10s
+    input_series:
+      - series: 'gateway_ops_oldest_pending_seconds{job="gateway-watchdog", pool="local", project_id="a", stage="diagnosis"}'
+        values: '200+10x4'
+      - series: 'gateway_ops_oldest_pending_seconds{job="gateway-watchdog", pool="local", project_id="b", stage="diagnosis"}'
+        values: '0+10x4'
+      - series: 'gateway_ops_expired_canaries{job="gateway-watchdog", pool="local", project_id="a"}'
+        values: '1+0x4'
+      - series: 'gateway_ops_daily_model_tokens{job="gateway-watchdog", pool="local", project_id="a", state="used"}'
+        values: '40+0x4'
+      - series: 'gateway_ops_daily_model_tokens{job="gateway-watchdog", pool="local", project_id="a", state="reserved"}'
+        values: '50+0x4'
+      - series: 'gateway_ops_daily_model_tokens{job="gateway-watchdog", pool="local", project_id="b", state="used"}'
+        values: '89+0x4'
+      - series: 'gateway_ops_daily_model_tokens{job="gateway-watchdog", pool="local", project_id="b", state="reserved"}'
+        values: '0+0x4'
+      - series: 'gateway_ops_daily_model_limit_tokens{job="gateway-watchdog", pool="local", project_id="a"}'
+        values: '100+0x4'
+      - series: 'gateway_ops_daily_model_limit_tokens{job="gateway-watchdog", pool="local", project_id="b"}'
+        values: '100+0x4'
+    alert_rule_test:
+      - eval_time: 40s
+        alertname: GatewayProjectBacklog
+        exp_alerts:
+          - exp_labels: {pool: local, project_id: a, stage: diagnosis, severity: warning, component: gateway-ops}
+            exp_annotations: {summary: a has diagnosis work older than three minutes}
+      - eval_time: 40s
+        alertname: GatewayCanaryReconcileOverdue
+        exp_alerts:
+          - exp_labels: {pool: local, project_id: a, severity: warning, component: gateway-ops}
+            exp_annotations: {summary: a has expired canaries awaiting reconciliation}
+      - eval_time: 40s
+        alertname: GatewayModelBudgetNearLimit
+        exp_alerts:
+          - exp_labels: {pool: local, project_id: a, severity: warning, component: gateway-ops}
+            exp_annotations: {summary: a has used or reserved at least 90% of its daily model budget}
+
+  - name: Failed metrics collection and an unreachable watchdog are distinct events
+    interval: 10s
+    input_series:
+      - series: 'up{job="gateway-watchdog", pool="local", instance="watchdog"}'
+        values: '1+0x4 0+0x4'
+      - series: 'gateway_ops_store_up{job="gateway-watchdog", pool="local", instance="watchdog"}'
+        values: '0+0x4 stale'
+    alert_rule_test:
+      - eval_time: 40s
+        alertname: GatewayOpsStoreUnavailable
+        exp_alerts:
+          - exp_labels: {job: gateway-watchdog, pool: local, instance: watchdog, severity: critical, component: gateway-ops}
+            exp_annotations: {summary: Gateway operations database is unreadable in local}
+      - eval_time: 40s
+        alertname: GatewayWatchdogUnreachable
+        exp_alerts: []
+      - eval_time: 80s
+        alertname: GatewayWatchdogUnreachable
+        exp_alerts:
+          - exp_labels: {job: gateway-watchdog, pool: local, instance: watchdog, severity: critical, component: gateway-ops}
+            exp_annotations: {summary: Gateway operations watchdog cannot be scraped}

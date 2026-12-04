@@ -1,0 +1,18 @@
+toolsets:
+  llm_gateway:
+    type: http
+    enabled: true
+    config:
+      endpoints:
+        - hosts: ["http://127.0.0.1:8765"]
+          paths: ["/ops/route-metrics", "/ops/request-trace"]
+          methods: [GET]
+      extra_headers:
+        X-Holmes-Incident-Token: "{{ request_context.get('headers', {}).get('x-holmes-incident-token', '') }}"
+    llm_instructions: |
+      The LLM gateway API is at http://127.0.0.1:8765.
+      First GET /ops/route-metrics with project_id, route_id, window_start, and window_end.
+      Use the incident's Unix seconds for the window. The end is exclusive.
+      Next GET /ops/request-trace with each relevant request_id from sample_request_ids.
+      A client_status of 200 can include an upstream status of 429 followed by a retry.
+      A gateway_rate_limited flag of 1 with no attempts indicates local rate limiting.
