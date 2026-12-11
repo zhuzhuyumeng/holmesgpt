@@ -1,0 +1,28 @@
+global:
+  scrape_interval: 5s
+  scrape_timeout: 2s
+  evaluation_interval: 5s
+
+rule_files:
+  - gateway_ops.rules.yaml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: [127.0.0.1:9093]
+
+scrape_configs:
+  - job_name: gateway-agents
+    static_configs:
+      - targets: [127.0.0.1:9461, 127.0.0.1:9462]
+        labels: {pool: local, role: diagnosis}
+      - targets: [127.0.0.1:9463]
+        labels: {pool: local, role: monitor}
+      - targets: [127.0.0.1:9464]
+        labels: {pool: local, role: oncall}
+      - targets: [127.0.0.1:9465]
+        labels: {pool: local, role: rollout}
+  - job_name: gateway-watchdog
+    static_configs:
+      - targets: [127.0.0.1:9460]
+        labels: {pool: local}

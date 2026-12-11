@@ -51,6 +51,7 @@ from holmes.common.env_vars import (
 from holmes.core.azure_token import get_azure_ad_token
 from holmes.core.llm_rate_limit import call_with_rate_limit_retry
 from holmes.core.llm_usage import extract_usage_from_response
+from holmes.core.model_budget import ModelBudgetUnavailable, current_model_budget
 from holmes.core.supabase_dal import SupabaseDal
 from holmes.utils.env import environ_get_safe_int, replace_env_vars_values
 from holmes.utils.file_utils import load_yaml_file
@@ -973,6 +974,32 @@ class DefaultLLM(LLM):
         if "tools" in tools_args and _is_bedrock_route(litellm_model_name, self.args):
             tools_args["tools"] = _strip_strict_schema_from_tools(tools_args["tools"])
 
+        budget = current_model_budget()
+        provider_args = self.args
+        if budget is not None:
+            if (
+                stream
+                or self.args.get("fallbacks")
+                or self.args.get("context_window_fallback_dict")
+                or litellm.model_fallbacks
+            ):
+                raise ModelBudgetUnavailable(
+                    "Budgeted completions require a non-streaming provider call with explicit fallback attempts"
+                )
+            provider_args = {**self.args, "num_retries": 0, "max_retries": 0}
+            estimated_messages = [dict(message) for message in sanitized_messages]
+            if response_format is not None:
+                schema = (
+                    response_format
+                    if isinstance(response_format, dict)
+                    else response_format.model_json_schema()
+                )
+                estimated_messages.append({"role": "system", "content": json.dumps(schema)})
+            input_tokens = self.count_tokens(
+                estimated_messages, tools_args.get("tools")
+            ).total_tokens
+            output_limit = provider_args.get("max_completion_tokens") or provider_args["max_tokens"]
+
         # When Azure AD (Entra ID) token auth is enabled, obtain a cached token
         # and pass it to litellm instead of an API key.
         use_azure_ad_token = AZURE_AD_TOKEN_AUTH and litellm_model_name.startswith(
@@ -1005,7 +1032,9 @@ class DefaultLLM(LLM):
                 # LiteLLM will send it as Authorization: Bearer <token>.
                 # Fetched per attempt: a retry after a long backoff may need a new one.
                 azure_ad_kwargs["azure_ad_token"] = get_azure_ad_token()
-            return litellm_to_use.completion(
+            permit = budget.reserve(litellm_model_name, input_tokens, output_limit) if budget else None
+            timeout = min(LLM_REQUEST_TIMEOUT, permit.timeout_seconds) if permit else LLM_REQUEST_TIMEOUT
+            response = litellm_to_use.completion(
                 model=litellm_model_name,
                 api_key=self.api_key,
                 base_url=self.api_base,
@@ -1015,12 +1044,17 @@ class DefaultLLM(LLM):
                 drop_params=drop_params,
                 allowed_openai_params=allowed_openai_params,
                 stream=stream,
-                timeout=LLM_REQUEST_TIMEOUT,
+                timeout=timeout,
                 **azure_ad_kwargs,
                 **tools_args,
-                **self.args,
+                **provider_args,
                 **cache_kwargs,
             )
+            if budget is not None and permit is not None:
+                actual_tokens = getattr(getattr(response, "usage", None), "total_tokens", None)
+                if isinstance(actual_tokens, int) and actual_tokens > 0:
+                    budget.settle(permit, actual_tokens)
+            return response
 
         # With stream=True only errors raised by completion() itself are
         # retried; an error while reading chunks propagates, so a partial answer

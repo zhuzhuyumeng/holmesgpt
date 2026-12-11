@@ -54,6 +54,14 @@ from holmes.common.env_vars import (
 from holmes.config import DEFAULT_CONFIG_LOCATION, Config
 from holmes.core.llm import MODEL_LIST_FILE_LOCATION
 from holmes.core.llm_rate_limit import is_rate_limit_error
+from holmes.core.model_budget import (
+    INCIDENT_LEASE_REQUIRED,
+    INCIDENT_TOKEN_HEADER,
+    ModelBudgetClient,
+    ModelBudgetExceeded,
+    ModelBudgetUnavailable,
+    model_budget_scope,
+)
 from holmes.core.conversation_links import resolve_conversation_link
 from holmes.core.conversations import (
     build_chat_messages,
@@ -67,6 +75,7 @@ from holmes.core.models import (
 from holmes.core.prompt import PromptComponent
 from holmes.core.tool_calling_llm import RelayRefusal
 from holmes.core.tools import SERVER_TOOLSET_TAGS, PrerequisiteCacheMode, ToolsetStatusEnum, ToolsetType
+from holmes.core.tools_utils.tool_executor import ToolExecutor
 from holmes.core.scheduled_prompts import ScheduledPromptsExecutor
 from holmes.utils.connection_utils import patch_socket_create_connection
 from holmes.plugins.toolsets.robusta_platform_mcp.robusta_platform_mcp import (
@@ -577,6 +586,23 @@ def _stream_with_trace_cleanup(storage, stream_generator, req_info, trace_span):
 @app.post("/api/chat")
 def chat(chat_request: ChatRequest, http_request: Request):
     try:
+        budget_url = os.environ.get("HOLMES_MODEL_BUDGET_URL")
+        incident_token = http_request.headers.get(INCIDENT_TOKEN_HEADER)
+        budget_client = None
+        if budget_url and not incident_token:
+            raise HTTPException(
+                status_code=401,
+                detail={"code": INCIDENT_LEASE_REQUIRED, "message": "An investigation lease is required"},
+            )
+        if incident_token:
+            if not budget_url:
+                raise ModelBudgetUnavailable("The model budget service is not configured")
+            if chat_request.stream or chat_request.frontend_tools:
+                raise HTTPException(
+                    status_code=422, detail="Budgeted investigations use non-streaming server-side tools"
+                )
+            budget_client = ModelBudgetClient(budget_url, incident_token)
+
         # Log incoming request details
         has_images = bool(chat_request.images)
         has_structured_output = bool(chat_request.response_format)
@@ -632,6 +658,17 @@ def chat(chat_request: ChatRequest, http_request: Request):
             tracer=server_tracer,
             tool_results_dir=tool_results_dir,
         )
+        if budget_client is not None:
+            allowed = {
+                name.strip()
+                for name in os.environ.get("HOLMES_MODEL_BUDGET_TOOLSETS", "llm_gateway").split(",")
+                if name.strip()
+            }
+            toolsets = [toolset for toolset in ai.tool_executor.enabled_toolsets if toolset.name in allowed]
+            if not toolsets:
+                storage.__exit__(None, None, None)
+                raise ModelBudgetUnavailable("No allowed investigation toolset is enabled")
+            ai = ai.with_executor(ToolExecutor(toolsets))
 
         global_instructions = dal.get_global_instructions_for_account()
 
@@ -756,12 +793,13 @@ def chat(chat_request: ChatRequest, http_request: Request):
                     })
 
                 _inv_start = time.time()
-                llm_call = request_ai.call(
-                    messages=messages,
-                    trace_span=trace_span,
-                    response_format=chat_request.response_format,
-                    request_context=request_context,
-                )
+                with model_budget_scope(budget_client):
+                    llm_call = request_ai.call(
+                        messages=messages,
+                        trace_span=trace_span,
+                        response_format=chat_request.response_format,
+                        request_context=request_context,
+                    )
 
                 # Record usage event for non-streaming path (fire-and-forget).
                 record_from_llm_result(recorder_state, llm_call)
@@ -826,6 +864,12 @@ def chat(chat_request: ChatRequest, http_request: Request):
     except HTTPException:
         # The generic ``except Exception`` below would otherwise rewrite these as 500.
         raise
+    except ModelBudgetExceeded as e:
+        raise HTTPException(
+            status_code=429, detail={"code": "model_budget_exhausted", "message": str(e)}
+        ) from e
+    except ModelBudgetUnavailable as e:
+        raise HTTPException(status_code=503, detail=str(e)) from e
     except RelayRefusal as e:
         # Relay's own refusal of a Robusta-hosted model carries the status to
         # answer with (401 stale token, 403 account opted out) and the sentence

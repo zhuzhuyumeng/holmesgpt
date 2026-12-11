@@ -1,0 +1,25 @@
+route:
+  receiver: other-alerts
+  group_by: [pool, role, project_id, route_id, alertname]
+  routes:
+    - receiver: gateway-oncall
+      matchers: ['component="gateway-ops"']
+    - receiver: gateway-oncall
+      matchers: ['alertname="GatewayRateLimit"', 'severity="critical"']
+      continue: true
+    - receiver: gateway-investigations
+      matchers: ['alertname="GatewayRateLimit"']
+
+receivers:
+  - name: other-alerts
+  - name: gateway-oncall
+    webhook_configs:
+      - url: http://oncall-webhook.internal/alerts
+        send_resolved: true
+  - name: gateway-investigations
+    webhook_configs:
+      - url: http://127.0.0.1:8765/ops/alerts/alertmanager
+        send_resolved: true
+        http_config:
+          authorization:
+            credentials_file: /etc/alertmanager/secrets/gateway-ops-token
