@@ -1,0 +1,58 @@
+name: holmes-gateway-lab
+x-app: &app
+  image: ${LAB_IMAGE:-holmes-lab-app:1}
+  entrypoint: ["python", "-Bu", "/lab/app.py"]
+  volumes: ["./app.py:/lab/app.py:ro"]
+  environment:
+    PGPASSWORD: ${LAB_PASSWORD:?use lab.sh}
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/',timeout=4)"]
+    interval: 3s
+    timeout: 5s
+    retries: 3
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_PASSWORD: ${LAB_PASSWORD}
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-h", "127.0.0.1"]
+      interval: 2s
+      retries: 15
+  cache:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+  orders:
+    <<: *app
+    command: ["orders"]
+    depends_on:
+      db: {condition: service_healthy}
+  inventory:
+    <<: *app
+    command: ["inventory"]
+    depends_on:
+      cache: {condition: service_healthy}
+  gateway:
+    <<: *app
+    command: ["gateway"]
+    depends_on:
+      orders: {condition: service_healthy}
+      inventory: {condition: service_healthy}
+  monitor:
+    image: python:3.13-slim-bookworm
+    command: ["python", "-Bu", "/src/dashboard.py"]
+    ports: ["127.0.0.1:${LAB_PORT:-15071}:8080"]
+    volumes:
+      - ../monitor.py:/src/monitor.py:ro
+      - ../policy.py:/src/policy.py:ro
+      - ./dashboard.py:/src/dashboard.py:ro
+      - state:/state
+    depends_on:
+      gateway: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/')"]
+      interval: 2s
+volumes:
+  state:
